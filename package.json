@@ -1,0 +1,9 @@
+{
+  "name": "service-usage-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Service usage health API and dashboard",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node --test" },
+  "dependencies": { "express": "^4.21.2" }
+}
