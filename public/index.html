@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service usage health</title>
+  <style>
+    :root { color-scheme: light; --ink:#17212b; --muted:#64748b; --line:#dbe3ea; --blue:#155e75; --red:#991b1b; --green:#166534; }
+    * { box-sizing:border-box; } body { margin:0; background:#f4f7f9; color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+    main { max-width:1200px; margin:0 auto; padding:32px 22px 56px; } h1 { margin:0 0 4px; font-size:30px; } h2 { font-size:19px; margin:28px 0 12px; }
+    .subtle, .hint { color:var(--muted); } .filters { display:flex; flex-wrap:wrap; gap:12px; align-items:end; background:white; border:1px solid var(--line); border-radius:12px; padding:16px; margin:22px 0; }
+    label { display:grid; gap:5px; font-size:13px; color:#425466; } input,select,button { font:inherit; border:1px solid #bdc9d4; border-radius:7px; padding:8px 10px; background:white; color:var(--ink); } button { cursor:pointer; background:#e9f2f5; border-color:#b4cbd2; }
+    .cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; } .card,.panel { background:white; border:1px solid var(--line); border-radius:12px; padding:18px; } .card .label { color:var(--muted); font-size:13px; } .card .value { display:block; font-size:27px; font-weight:700; margin:5px 0; } .card .detail { color:var(--muted); font-size:13px; }
+    .notice { padding:12px 15px; border-radius:9px; margin:14px 0; } .notice.bad { background:#fef2f2; color:var(--red); border:1px solid #fecaca; } .notice.good { background:#f0fdf4; color:var(--green); border:1px solid #bbf7d0; } .notice.neutral { background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; }
+    .table-wrap { overflow:auto; border:1px solid var(--line); border-radius:10px; background:white; } table { border-collapse:collapse; width:100%; min-width:760px; } th,td { text-align:left; padding:10px 12px; border-bottom:1px solid #e8edf1; white-space:nowrap; } th { background:#f8fafb; font-size:13px; color:#475569; position:sticky; top:0; } tr:last-child td { border-bottom:0; } td.worst { background:#fef2f2; color:var(--red); font-weight:650; }
+    #services th:nth-child(n+2), #services td:nth-child(n+2), #daily th:nth-child(n+4), #daily td:nth-child(n+4) { text-align:right; font-variant-numeric:tabular-nums; }
+    .services-note { margin:-7px 0 10px; color:var(--muted); font-size:13px; }
+    .daily-details { margin-top:28px; } .daily-details summary { cursor:pointer; font-size:19px; font-weight:650; margin:0 0 12px; }
+    .issues { padding-left:22px; } .issues li { margin:7px 0; } .empty { color:var(--muted); padding:14px; } .daily { max-height:340px; }
+    @media(max-width:700px) { main { padding:22px 14px 40px; } .cards { grid-template-columns:1fr; } h1 { font-size:25px; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Service usage health</h1><div class="subtle">Daily reliability, latency, and cost across services.</div>
+  <section class="filters" aria-label="Filters">
+    <label>Service<select id="service"><option value="all">All services</option></select></label>
+    <label>From<input id="from" type="date"></label><label>To<input id="to" type="date"></label>
+    <label>Search<input id="q" type="search" placeholder="Service, region, date"></label><button id="reset" type="button">Reset</button>
+  </section>
+  <section id="alerts" aria-live="polite"></section>
+  <section class="cards" id="cards"></section>
+  <h2>Services</h2><div class="services-note">Red = worst value in that column.</div><div class="table-wrap" id="services"></div>
+  <details class="daily-details" id="dailyDetails"><summary id="dailySummary">Daily rows (0)</summary><div class="table-wrap daily" id="daily"></div></details>
+  <h2>Data problems found</h2><section class="panel" id="issues"></section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = (value, digits = 2) => value == null || !Number.isFinite(value) ? '–' : value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits });
+  const params = () => { const p = new URLSearchParams(); for (const key of ['service','from','to','q']) if ($(key).value && (key !== 'service' || $(key).value !== 'all')) p.set(key, $(key).value); return p.toString(); };
+  async function json(url) { const response = await fetch(url); if (!response.ok) throw new Error((await response.json()).error || 'Request failed'); return response.json(); }
+  function table(headers, rows, emptyMessage = 'No rows match these filters.') { return `<table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${headers.length}" class="empty">${esc(emptyMessage)}</td></tr>`}</tbody></table>`; }
+  function money(v) { return v == null || !Number.isFinite(v) ? '–' : `$${fmt(v)}`; }
+  async function load() {
+    try {
+      const query = params();
+      const [summary, rows] = await Promise.all([json(`/api/stats?${query}`), json(`/api/data?${query}`)]);
+      const o = summary.overall;
+      $('cards').innerHTML = [
+        ['Error rate', o.error_rate_pct == null ? '–' : `${fmt(o.error_rate_pct)}%`, `${o.errors.toLocaleString()} errors / ${o.requests.toLocaleString()} requests`],
+        ['Average p95 latency', o.avg_p95_ms == null ? '–' : `${fmt(o.avg_p95_ms, 0)} ms`, `${o.requests.toLocaleString()} total requests`],
+        ['Cost per 1,000 requests', money(o.cost_per_1000_requests), `${money(o.cost_usd)} total cost · ${o.requests.toLocaleString()} requests`]
+      ].map(([label,value,detail]) => `<article class="card"><span class="label">${label}</span><span class="value">${value}</span><span class="detail">${detail}</span></article>`).join('');
+
+      const alertBox = $('alerts');
+      if (rows.length === 0) alertBox.innerHTML = '';
+      else if (summary.alerts.length) alertBox.innerHTML = summary.alerts.map(a => `<div class="notice bad"><strong>${esc(a.service)} is getting worse.</strong> ${esc(a.reason)}</div>`).join('');
+      else {
+        const days = new Set(rows.map(r => r.date)).size;
+        alertBox.innerHTML = days < 14
+          ? '<div class="notice neutral">Pick at least 14 days to check whether any service is getting worse.</div>'
+          : '<div class="notice good">No service got worse in the last 7 days.</div>';
+      }
+
+      const vals = summary.services;
+      const worst = [Math.max(...vals.map(v => v.error_rate_pct ?? -Infinity)), Math.max(...vals.map(v => v.avg_p95_ms ?? -Infinity)), Math.max(...vals.map(v => v.cost_per_1000_requests ?? -Infinity))];
+      const highlightWorst = vals.length > 1;
+      const alerted = new Set(summary.alerts.map(alert => alert.service));
+      $('services').innerHTML = table(['Service','Requests','Errors','Error rate','Avg p95','Cost / 1k','Total cost'], vals.map(v => `<tr><td>${esc(v.service)}${alerted.has(v.service) ? ' <span aria-label="Getting worse">⚠</span>' : ''}</td><td>${fmt(v.requests,0)}</td><td>${fmt(v.errors,0)}</td><td class="${highlightWorst && v.error_rate_pct != null && v.error_rate_pct === worst[0] ? 'worst' : ''}">${v.error_rate_pct == null ? '–' : `${fmt(v.error_rate_pct)}%`}</td><td class="${highlightWorst && v.avg_p95_ms != null && v.avg_p95_ms === worst[1] ? 'worst' : ''}">${v.avg_p95_ms == null ? '–' : `${fmt(v.avg_p95_ms,0)} ms`}</td><td class="${highlightWorst && v.cost_per_1000_requests != null && v.cost_per_1000_requests === worst[2] ? 'worst' : ''}">${money(v.cost_per_1000_requests)}</td><td>${money(v.cost_usd)}</td></tr>`));
+      $('dailySummary').textContent = `Daily rows (${rows.length.toLocaleString()})`;
+      $('dailyDetails').open = rows.length > 0 && $('service').value !== 'all';
+      $('daily').innerHTML = table(['Date','Service','Region','Requests','Errors','Error rate','p95 ms','Cost'], rows.map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.service)}</td><td>${esc(r.region)}</td><td>${fmt(r.requests,0)}</td><td>${fmt(r.errors,0)}</td><td>${r.requests === 0 ? '–' : `${fmt(r.errors / r.requests * 100)}%`}</td><td>${r.p95_ms == null ? '–' : `${fmt(r.p95_ms,0)} ms`}</td><td>${money(r.cost_usd)}</td></tr>`), 'No rows');
+    } catch (error) { $('alerts').innerHTML = `<div class="notice bad">${esc(error.message)}</div>`; }
+  }
+  let timer;
+  $('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
+  for (const id of ['service','from','to']) $(id).addEventListener('change', load);
+  $('reset').addEventListener('click', () => { $('service').value = 'all'; $('from').value = $('from').dataset.min || ''; $('to').value = $('to').dataset.max || ''; $('q').value = ''; load(); });
+  async function init() {
+    const meta = await json('/api/meta');
+    for (const name of meta.services) { const option = document.createElement('option'); option.value = name; option.textContent = name; $('service').append(option); }
+    $('from').value = meta.minDate || ''; $('to').value = meta.maxDate || '';
+    $('from').dataset.min = meta.minDate || ''; $('to').dataset.max = meta.maxDate || '';
+    const issues = await json('/api/issues');
+    $('issues').innerHTML = issues.length ? `<ul class="issues">${issues.map(i => `<li><strong>${esc(i.type.replaceAll('_',' '))}:</strong> ${esc(i.action)} ${i.date ? `<span class="hint">(${esc(i.date)}${i.service ? `, ${esc(i.service)}` : ''})</span>` : ''}</li>`).join('')}</ul>` : '<div class="empty">No data problems found.</div>';
+    await load();
+  }
+  init().catch(error => { $('alerts').innerHTML = `<div class="notice bad">${esc(error.message)}</div>`; });
+</script>
+</body>
+</html>
